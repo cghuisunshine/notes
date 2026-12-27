@@ -618,7 +618,7 @@
               <button class="toolbar-button active" id="penTool" type="button" aria-label="Use pen" aria-pressed="true" title="Pen">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m4 20 4.2-1 10.5-10.5a2.1 2.1 0 0 0-3-3L5.2 16 4 20Z"/><path d="m13.8 7.4 3 3"/></svg>
               </button>
-              <button class="toolbar-button" id="eraserTool" type="button" aria-label="Use eraser" aria-pressed="false" title="Eraser">
+              <button class="toolbar-button" id="eraserTool" type="button" aria-label="Use eraser" aria-pressed="false" title="Eraser (hold Shift while drawing)">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m7.5 17.5-3-3a2 2 0 0 1 0-2.8l7.2-7.2a2 2 0 0 1 2.8 0l5 5a2 2 0 0 1 0 2.8l-5.2 5.2H7.5Z"/><path d="m10 7 7 7M7.5 17.5 5 20h14"/></svg>
               </button>
               <span class="toolbar-separator" aria-hidden="true"></span>
@@ -1164,7 +1164,8 @@
         inkState.dirty = false;
         const point = pointerPoint(event);
 
-        if (inkState.tool === 'eraser') {
+        if (event.shiftKey || inkState.tool === 'eraser') {
+          inkState.currentStroke = null;
           inkState.dirty = eraseAt(point);
           if (inkState.dirty) redrawInk();
           return;
@@ -1183,7 +1184,8 @@
         event.preventDefault();
         const events = typeof event.getCoalescedEvents === 'function' ? event.getCoalescedEvents() : [event];
 
-        if (inkState.tool === 'eraser') {
+        // An active drag without a new stroke is erasing.
+        if (!inkState.currentStroke) {
           let erased = false;
           events.forEach((item) => { erased = eraseAt(pointerPoint(item)) || erased; });
           if (erased) {
@@ -1193,7 +1195,6 @@
           return;
         }
 
-        if (!inkState.currentStroke) return;
         events.forEach((item) => inkState.currentStroke.points.push(pointerPoint(item)));
         redrawInk();
       }
