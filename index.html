@@ -622,7 +622,7 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m7.5 17.5-3-3a2 2 0 0 1 0-2.8l7.2-7.2a2 2 0 0 1 2.8 0l5 5a2 2 0 0 1 0 2.8l-5.2 5.2H7.5Z"/><path d="m10 7 7 7M7.5 17.5 5 20h14"/></svg>
               </button>
               <span class="toolbar-separator" aria-hidden="true"></span>
-              <button class="toolbar-button" id="undoInk" type="button" title="Undo stroke" aria-label="Undo last stroke" disabled>
+              <button class="toolbar-button" id="undoInk" type="button" title="Undo handwriting" aria-label="Undo last handwriting action" disabled>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m9 7-5 5 5 5"/><path d="M5 12h8a6 6 0 0 1 6 6"/></svg>
               </button>
               <button class="toolbar-button" id="copyInk" type="button" title="Copy handwriting" aria-label="Copy handwriting as image" disabled>
@@ -662,6 +662,7 @@
       const allowedTags = new Set(['P', 'BR', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'H2', 'H3', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'A', 'HR', 'DIV']);
       const state = { notes: [], activeId: null, saveTimer: null, query: '', handwritingOpen: false };
       const inkState = { tool: 'pen', pointerId: null, currentStroke: null, dirty: false };
+      const inkHistory = new WeakMap();
 
       const $ = (selector) => document.querySelector(selector);
       const elements = {
@@ -897,7 +898,7 @@
         elements.title.value = note.title;
         elements.editor.innerHTML = sanitizeHtml(note.content);
         renderMeta(note);
-        setHandwritingOpen(Boolean(note.ink?.length));
+        setHandwritingOpen(Boolean(note.ink?.length || inkHistory.get(note)?.length));
       }
 
       function closeSidebar() {
@@ -1061,8 +1062,9 @@
       }
 
       function updateInkControls() {
-        const hasInk = Boolean(getActiveNote()?.ink?.length);
-        elements.undoInk.disabled = !hasInk;
+        const note = getActiveNote();
+        const hasInk = Boolean(note?.ink?.length);
+        elements.undoInk.disabled = !hasInk && !inkHistory.get(note)?.length;
         elements.copyInk.disabled = !hasInk;
         elements.clearInk.disabled = !hasInk;
         elements.handwritingPanel.classList.toggle('has-ink', hasInk);
@@ -1110,6 +1112,15 @@
         return ((pointX - nearestX) ** 2) + ((pointY - nearestY) ** 2);
       }
 
+      function recordInkAction(note, erased) {
+        let history = inkHistory.get(note);
+        if (!history) {
+          history = [];
+          inkHistory.set(note, history);
+        }
+        history.push(erased);
+      }
+
       function eraseAt(point) {
         const note = getActiveNote();
         if (!note?.ink?.length) return false;
@@ -1135,7 +1146,11 @@
             }
           }
           if (hit) {
-            note.ink.splice(strokeIndex, 1);
+            // Group all removals from one drag and keep their original drawing order.
+            if (!inkState.dirty) recordInkAction(note, []);
+            const [stroke] = note.ink.splice(strokeIndex, 1);
+            inkHistory.get(note).at(-1).push({ strokeIndex, stroke });
+            inkState.dirty = true;
             return true;
           }
         }
@@ -1156,9 +1171,11 @@
 
       function startInk(event) {
         if (event.button !== undefined && event.button !== 0) return;
+        if (inkState.pointerId !== null) return;
         const note = getActiveNote();
         if (!note) return;
         event.preventDefault();
+        elements.handwritingCanvas.focus({ preventScroll: true });
         elements.handwritingCanvas.setPointerCapture(event.pointerId);
         inkState.pointerId = event.pointerId;
         inkState.dirty = false;
@@ -1166,13 +1183,13 @@
 
         if (event.shiftKey || inkState.tool === 'eraser') {
           inkState.currentStroke = null;
-          inkState.dirty = eraseAt(point);
-          if (inkState.dirty) redrawInk();
+          if (eraseAt(point)) redrawInk();
           return;
         }
 
         const stroke = { width: 2.4, points: [point] };
         note.ink ||= [];
+        recordInkAction(note, null);
         note.ink.push(stroke);
         inkState.currentStroke = stroke;
         inkState.dirty = true;
@@ -1182,16 +1199,14 @@
       function moveInk(event) {
         if (event.pointerId !== inkState.pointerId) return;
         event.preventDefault();
-        const events = typeof event.getCoalescedEvents === 'function' ? event.getCoalescedEvents() : [event];
+        const coalesced = event.getCoalescedEvents?.();
+        const events = coalesced?.length ? coalesced : [event];
 
         // An active drag without a new stroke is erasing.
         if (!inkState.currentStroke) {
           let erased = false;
           events.forEach((item) => { erased = eraseAt(pointerPoint(item)) || erased; });
-          if (erased) {
-            inkState.dirty = true;
-            redrawInk();
-          }
+          if (erased) redrawInk();
           return;
         }
 
@@ -1211,8 +1226,17 @@
 
       function undoInk() {
         const note = getActiveNote();
-        if (!note?.ink?.length) return;
-        note.ink.pop();
+        if (!note || inkState.pointerId !== null) return;
+        const erased = inkHistory.get(note)?.pop();
+        if (erased) {
+          for (const { strokeIndex, stroke } of erased.reverse()) {
+            note.ink.splice(strokeIndex, 0, stroke);
+          }
+        } else if (note.ink?.length) {
+          note.ink.pop();
+        } else {
+          return;
+        }
         inkState.dirty = true;
         redrawInk();
         commitInkChange();
@@ -1262,6 +1286,7 @@
         const note = getActiveNote();
         if (!note?.ink?.length) return;
         if (!window.confirm('Clear all handwriting from this note?')) return;
+        inkHistory.delete(note);
         note.ink = [];
         inkState.dirty = true;
         redrawInk();
@@ -1416,7 +1441,7 @@
           event.preventDefault();
           saveNow();
         }
-        if (modifier && event.key.toLowerCase() === 'z' && document.activeElement === elements.handwritingCanvas) {
+        if (modifier && event.key.toLowerCase() === 'z' && elements.handwritingPanel.contains(document.activeElement)) {
           event.preventDefault();
           undoInk();
         }
